@@ -21,6 +21,7 @@ from ..db import transacao
 from ..models import (Assinatura, Auditoria, Categoria, CategoriaCliente, Cliente, Entrada, Firewall, Fonte,
                       Mapeamento, Protegido, Usuario, Versao, Pacote)
 from .. import pacotes as pac
+from .. import testes as tst
 from ..montagem import dir_versao, manifesto_publico, onde_esta_dominio, onde_esta_ip, origens_dominio, versao_ativa
 from ..normaliza import ValorInvalido, dominio as norm_dominio, ip as norm_ip, valor as norm_valor
 from . import auth
@@ -1296,3 +1297,65 @@ def acao_firewall(fid: int, request: Request, csrf: str = Form(""), acao: str = 
         auth.auditar(s, request, u.login, f"firewall_{acao}", "firewalls", fw.firewall_id, antes=antes,
                      depois={"cliente": cliente_id or fw.cliente_id, "status": fw.status})
     return _ir(voltar, msg="Firewall atualizado.")
+
+
+# ==========================================================================
+# Testes de bloqueio (links para conferir o filtro na estacao do cliente)
+# ==========================================================================
+@app.get("/admin/testes", response_class=HTMLResponse)
+def testes_tela(request: Request):
+    with transacao() as s:
+        u, ses = _exigir(s, request)
+        cats = s.scalars(select(Categoria).where(Categoria.ativa.is_(True)).order_by(Categoria.nome)).all()
+        v = versao_ativa(s)
+        na_versao = set((v.manifesto or {}).get("categorias", {}).keys()) if v else set()
+        criados = {(cid, val) for cid, val in s.execute(
+            select(Entrada.categoria_id, Entrada.valor).where(
+                Entrada.ativa.is_(True), Entrada.operacao == "incluir", Entrada.tipo == "dominio",
+                Entrada.valor.like(f"%.{tst.BASE}"))).all()}
+        linhas = []
+        for c in cats:
+            d = tst.dominio_teste(c.chave)
+            linhas.append({"c": c, "teste": d, "criado": (c.id, d) in criados,
+                           "publicado": bool(v) and c.chave in na_versao and tst.teste_na_versao(v, c.chave),
+                           "na_versao": c.chave in na_versao})
+        faltam = sum(1 for l in linhas if not l["criado"])
+        return _pagina(request, "admin/testes.html", u, ses, linhas=linhas, versao=v, faltam=faltam, base=tst.BASE)
+
+
+@app.get("/admin/testes/{chave}/exemplos")
+def testes_exemplos(chave: str, request: Request):
+    with transacao() as s:
+        _exigir(s, request)
+        v = versao_ativa(s)
+    if v is None or chave not in (v.manifesto or {}).get("categorias", {}):
+        return JSONResponse({"exemplos": []})
+    return JSONResponse({"exemplos": tst.exemplos(v, chave), "perigosa": chave in tst.SEM_EXEMPLOS})
+
+
+@app.post("/admin/testes/criar")
+def testes_criar(request: Request, csrf: str = Form("")):
+    with transacao() as s:
+        u, ses = _exigir(s, request)
+        auth.conferir_csrf(ses, csrf)
+        cats = s.scalars(select(Categoria).where(Categoria.ativa.is_(True))).all()
+        existentes = {(e.categoria_id, e.valor): e for e in s.scalars(select(Entrada).where(
+            Entrada.ativa.is_(True), Entrada.tipo == "dominio", Entrada.valor.like(f"%.{tst.BASE}"))).all()}
+        criados = []
+        for c in cats:
+            d = tst.dominio_teste(c.chave)
+            e = existentes.get((c.id, d))
+            if e is not None and e.operacao == "incluir":
+                continue
+            if e is not None:
+                e.ativa = False  # estava como "retirar"
+            s.add(Entrada(categoria_id=c.id, valor=d, tipo="dominio", operacao="incluir",
+                          comentario=tst.COMENTARIO, autor=u.login))
+            criados.append(c.chave)
+        if criados:
+            auth.auditar(s, request, u.login, "testes_criados", "entradas", "testes",
+                         depois={"categorias": criados, "total": len(criados)})
+    if not criados:
+        return _ir("/admin/testes", msg="Todas as categorias já têm domínio de teste.")
+    return _ir("/admin/testes", msg=f"{len(criados)} domínio(s) de teste criado(s). Entram na próxima versão "
+                                    "(até 1 minuto) e chegam aos firewalls na próxima atualização das listas.")

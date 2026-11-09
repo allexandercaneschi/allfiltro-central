@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block titulo %}Testes de bloqueio{% endblock %}
+{% block corpo %}
+<div class="cab"><div><h1>Testes de bloqueio</h1>
+<p class="suave mb0">Links para conferir o filtro no aparelho do cliente. Abra esta tela no navegador do próprio aparelho (computador ou celular) que está na rede filtrada, ou copie o link e mande para ele.</p></div></div>
+
+<div class="cartao">
+  <p><strong>Domínio de teste</strong> (<code>&lt;categoria&gt;.{{ base }}</code>): não existe na internet, então é seguro abrir em qualquer cliente.</p>
+  <ul>
+    <li><strong>Bloqueado:</strong> abre a página de bloqueio do ALL Filtros.</li>
+    <li><strong>Não bloqueado:</strong> o navegador diz que o site não foi encontrado.</li>
+  </ul>
+  <p class="suave pequeno mb0">Os links abrem em <code>http://</code> de propósito: a página de bloqueio não tem o certificado do site. O teste só vale se o navegador usar o DNS da rede; se ele estiver com "DNS seguro" próprio (DoH), desligue nas configurações. Os <strong>sites reais</strong> são sorteados da versão ativa{% if versao %} (versão {{ versao.versao }}){% endif %} e respondiam no DNS agora; se não estiverem bloqueados, o aparelho acessa o site de verdade. Cada link só é bloqueado nas redes cuja política bloqueia aquela categoria (ou no bloqueio padrão).</p>
+  {% if faltam %}
+  <form method="post" action="/admin/testes/criar" class="mt"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="botao primario" type="submit">Criar domínios de teste ({{ faltam }} categoria{{ 's' if faltam != 1 }} sem)</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="cartao rolagem">
+<table><thead><tr><th>Categoria</th><th>Domínio de teste</th><th>Sites reais da categoria</th></tr></thead><tbody>
+{% for l in linhas %}<tr>
+  <td><a href="/admin/categorias/{{ l.c.chave }}">{{ l.c.nome }}</a>{% if l.c.tipo == 'privada' %} <span class="etiqueta azul">privada</span>{% endif %}<br><code class="pequeno">{{ l.c.chave }}</code></td>
+  <td>{% if l.publicado %}<a href="http://{{ l.teste }}/" target="_blank" rel="noopener noreferrer" class="quebra">{{ l.teste }}</a>
+      <button class="botao pequeno js-copiar" type="button" data-texto="http://{{ l.teste }}/">Copiar</button>
+    {% elif l.criado %}<span class="suave quebra">{{ l.teste }}</span> <span class="etiqueta">entra na próxima versão</span>
+    {% else %}<span class="suave pequeno">não criado</span>{% endif %}</td>
+  <td class="pequeno js-exemplos" data-chave="{{ l.c.chave }}" data-ativa="{{ 1 if l.na_versao else 0 }}">{% if l.na_versao %}<span class="suave">procurando…</span>{% else %}<span class="suave">ainda não publicada</span>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+</div>
+<script src="/static/testes.js?v={{ versao_app }}"></script>
+{% endblock %}
