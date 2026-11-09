@@ -1359,3 +1359,24 @@ def testes_criar(request: Request, csrf: str = Form("")):
         return _ir("/admin/testes", msg="Todas as categorias já têm domínio de teste.")
     return _ir("/admin/testes", msg=f"{len(criados)} domínio(s) de teste criado(s). Entram na próxima versão "
                                     "(até 1 minuto) e chegam aos firewalls na próxima atualização das listas.")
+
+
+# ==========================================================================
+# Motor ALL do proxy (Squid compilado pela ALL) - o pacote baixa o da sua plataforma
+# ==========================================================================
+_MOTOR_OK = set("abcdefghijklmnopqrstuvwxyz0123456789._-")
+
+
+@app.get("/api/v1/motor/{nome}")
+def api_motor(nome: str, request: Request):
+    """Arquivo do motor (tar.gz). O pfSense confere o sha256 fixado no pacote assinado."""
+    if not (nome.startswith("allproxy-squid-") and nome.endswith("-amd64.tar.gz") and set(nome) <= _MOTOR_OK):
+        raise HTTPException(status_code=404)
+    with transacao() as s:
+        if _cliente_da_chave(s, request) is None:
+            raise HTTPException(status_code=401, detail="chave_obrigatoria")
+    caminho = config().dir_pacotes / "motores" / nome
+    if not caminho.is_file():
+        raise HTTPException(status_code=404)
+    sha = hashlib.sha256(caminho.read_bytes()).hexdigest()
+    return _entregar(caminho, sha, request, "application/gzip", nome)
