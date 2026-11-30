@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block titulo %}{% endblock %} · Central de Listas ALL Filtros</title>
 <link rel="icon" href="/static/favicon.ico">
-<link rel="stylesheet" href="/static/estilo.css?v={{ versao_app }}">
+<link rel="stylesheet" href="/static/estilo.css?v={{ versao_app }}-m1">
 </head>
 <body>
 {% if usuario %}
 <header class="topo">
   <a class="marca" href="/admin"><img src="/static/icone.png" alt="">Central de Listas</a>
+  <input type="checkbox" id="menu-abre" class="menu-abre" aria-label="Abrir o menu">
+  <label for="menu-abre" class="menu-botao" aria-hidden="true"><span class="ic">☰</span>Menu</label>
   <nav>
     {% set itens = [("/admin", "Início"), ("/admin/buscar", "Domínios e IPs"), ("/admin/categorias", "Categorias"), ("/admin/sem-categoria", "Sem categoria"), ("/admin/testes", "Testes")] %}
     {% for url, nome in itens %}<a href="{{ url }}" class="{{ 'ativo' if caminho == url or (url != '/admin' and caminho.startswith(url)) }}">{{ nome }}</a>{% endfor %}
@@ -18,6 +20,7 @@
     {% set sis = [("/admin/sistema/clientes", "Clientes"), ("/admin/sistema/pacote", "Pacote"), ("/admin/sistema/paises", "Países"), ("/admin/sistema/fontes", "Fontes"), ("/admin/sistema/versoes", "Versões"), ("/admin/sistema/protegidos", "Protegidos"), ("/admin/sistema/usuarios", "Usuários"), ("/admin/sistema/auditoria", "Auditoria")] %}
     {% for url, nome in sis %}<a href="{{ url }}" class="{{ 'ativo' if caminho.startswith(url) }}">{{ nome }}</a>{% endfor %}
     {% endif %}
+    <span class="sep so-menu"></span><a href="/admin/senha" class="so-menu{{ ' ativo' if caminho == '/admin/senha' }}">Minha senha ({{ usuario.nome }})</a>
   </nav>
   <div class="quem"><a href="/admin/senha" class="suave" title="Trocar minha senha">{{ usuario.nome }}</a>
     <form method="post" action="/admin/sair"><button class="botao pequeno" type="submit">Sair</button></form>
