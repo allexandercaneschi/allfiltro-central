@@ -51,7 +51,10 @@ CATEGORIAS = {
     "personalizacao-celular": ("Personalização de celular", "Toques, papéis de parede e temas", "mobile-phone"),
     "phishing": ("Phishing", "Golpes e sites falsos que roubam senhas e dados", "phishing"),
     "pirataria": ("Pirataria", "Download de filmes, programas e jogos piratas", "warez"),
-    "publicidade": ("Publicidade", "Anúncios em sites", "publicite"),
+    "publicidade": ("Publicidade", "Anúncios, rastreadores e telemetria (UT1 + listas de DNS do Pi-hole: "
+                    "HaGeZi Pro++ e OISD Big)", "publicite"),
+    "dns-criptografado": ("DNS criptografado (DoH)", "Servidores de DNS por HTTPS (Google, Cloudflare, NextDNS...) "
+                          "que os navegadores usam para passar por fora do filtro de DNS", "doh"),
     "radios": ("Rádios online", "Rádios pela internet", "radio"),
     "redes-sociais": ("Redes sociais", "Instagram, Facebook, TikTok, X (Twitter), Kwai e similares", "social_networks"),
     "seitas": ("Seitas", "Grupos sectários", "sect"),
@@ -85,7 +88,26 @@ ENTRADAS_INICIAIS = {
     ],
     "buscadores": ["google.com", "google.com.br", "bing.com", "duckduckgo.com", "yahoo.com", "search.brave.com",
                    "ecosia.org", "yandex.com"],
+    # dominio-canario do Firefox: bloqueado, o Firefox desliga o DoH automatico
+    "dns-criptografado": ["use-application-dns.net"],
 }
+
+# Listas de DNS no estilo Pi-hole. Formato "wildcard" (dominio vale para os
+# subdominios), que e a regra da central: listas hosts comuns trazem nomes
+# exatos e bloqueariam o dominio inteiro.
+# (nome, url, formato, frequencia_h, chave da categoria)
+FONTES_DNS = [
+    ("HaGeZi Pro++ (anúncios e rastreadores)",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro.plus-onlydomains.txt",
+     "dominios", 12, "publicidade"),
+    ("OISD Big (anúncios e rastreadores)", "https://big.oisd.nl/domainswild2", "dominios", 12, "publicidade"),
+    ("HaGeZi DoH (DNS criptografado)",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt",
+     "dominios", 24, "dns-criptografado"),
+]
+
+# descricoes antigas da semente que foram trocadas (so muda se ninguem editou)
+DESCRICOES_ANTIGAS = {"publicidade": "Anúncios em sites"}
 
 # "*.x" = x e todos os subdominios; "x" = so o proprio dominio
 PROTEGIDOS_DOMINIOS = {
@@ -160,6 +182,9 @@ def semear(s) -> list:
             existentes[chave] = c
             novas.append(chave)
             feito.append(f"categoria {chave}")
+        elif DESCRICOES_ANTIGAS.get(chave) == existentes[chave].descricao:
+            existentes[chave].descricao = desc
+            feito.append(f"descricao {chave}")
     s.flush()
     for chave in novas:
         for d in ENTRADAS_INICIAIS.get(chave, []):
@@ -177,6 +202,24 @@ def semear(s) -> list:
             if pasta:
                 s.add(Mapeamento(fonte_id=ut1.id, categoria_origem=pasta, categoria_id=existentes[chave].id))
         feito.append("mapeamentos UT1")
+    else:
+        # categoria nova numa central que ja tinha a UT1: mapeia so a pasta dela
+        for chave in novas:
+            pasta = CATEGORIAS[chave][2]
+            if pasta:
+                s.add(Mapeamento(fonte_id=ut1.id, categoria_origem=pasta, categoria_id=existentes[chave].id))
+                feito.append(f"mapeamento UT1 {pasta}")
+    for nome, url, formato, freq, chave in FONTES_DNS:
+        # pela URL ou pelo nome, como a UT1; fonte apagada pelo tecnico volta, entao
+        # para tirar uma lista, desative a fonte em vez de apagar
+        f = s.scalars(select(Fonte).where((Fonte.url == url) | (Fonte.nome == nome))).first()
+        if f is None:
+            f = Fonte(nome=nome, url=url, formato=formato, frequencia_h=freq, ativa=True, ultimo_status="",
+                      ultimo_sha256="", retrato_sha256="", baixar_agora=True)
+            s.add(f)
+            s.flush()
+            s.add(Mapeamento(fonte_id=f.id, categoria_origem="", categoria_id=existentes[chave].id))
+            feito.append(f"fonte {nome}")
     vals = {p.valor for p in s.scalars(select(Protegido)).all()}
     for v, motivo in PROTEGIDOS_DOMINIOS.items():
         if v not in vals:

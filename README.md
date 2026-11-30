@@ -86,6 +86,22 @@ fontes mapeadas − protegidos − retirados à mão + incluídos à mão
 - **Fonte com erro** (HTTP ≠ 200, vazia, formato estranho) mantém o último retrato válido e tenta de novo a cada 30 min.
 - Uma categoria que não mudou é reaproveitada da versão anterior (hard link), então gerar versão é rápido.
 
+## Publicidade no nível do Pi-hole
+
+A semente liga na categoria **Publicidade**, além da pasta `publicite` da UT1, as mesmas listas de DNS que se usam no Pi-hole/AdGuard Home, atualizadas a cada 12 h:
+
+| Fonte | Itens (nov/2026) | O que pega |
+|---|---|---|
+| [HaGeZi Pro++](https://github.com/hagezi/dns-blocklists) | ~240 mil | Anúncios, rastreadores, telemetria, pop-ups, golpes de anúncio |
+| [OISD Big](https://oisd.nl) | ~220 mil | Anúncios e rastreadores ("block, don't break") |
+
+Juntas dão ~380 mil domínios. Usamos o formato **wildcard** das duas (domínio vale para os subdomínios, a regra da central); listas hosts comuns (StevenBlack etc.) trazem nomes exatos e aqui bloqueariam o domínio inteiro. Conferido sem bloquear Google, YouTube, WhatsApp, Instagram, Microsoft 365, Globo, Mercado Livre, Shopee, iFood e SEFAZ; bloqueia `doubleclick.net`, `googlesyndication.com`, `googleadservices.com`, Google Analytics/Tag Manager, Taboola, Outbrain, Criteo, Hotjar, Clarity, anúncios do TikTok e LinkedIn.
+
+- A primeira versão com as listas novas **fica travada** (Publicidade cresce bem mais de 30%): libere em **Versões**.
+- Site que quebrar: **Retirar** o domínio da categoria Publicidade (vale na próxima versão). Para tirar uma lista inteira, **desative** a fonte (apagada, a semente cria de novo no próximo `atualizar.sh`).
+- Igual ao Pi-hole, filtro de DNS não tira anúncio que vem do mesmo domínio do conteúdo (YouTube, feed do Instagram/Facebook).
+- **DNS criptografado (DoH)**: navegador com DoH ligado pergunta direto ao Google/Cloudflare e passa por fora do filtro. A categoria (lista DoH da HaGeZi + pasta `doh` da UT1 + `use-application-dns.net`, que desliga o DoH automático do Firefox) deve ser bloqueada junto com Publicidade.
+
 ## Classificação dos sites acessados
 
 O pfSense só baixa as categorias que alguma política usa. Para o relatório mostrar a categoria de **todo** site acessado (liberado ou bloqueado, por DNS ou proxy), o coletor do ALL Filtros 2.11+ pergunta à central (`POST /api/v1/classificar`).
