@@ -5,8 +5,11 @@ e entra no canal "teste". Promovida, vai para "estavel". Os firewalls perguntam
 /api/v1/pacote; a resposta e assinada (Ed25519) como o manifesto das listas, e o
 pfSense confere a assinatura e o sha256 antes de instalar.
 """
+import base64
 import hashlib
+import io
 import re
+import tarfile
 from pathlib import Path
 
 from sqlalchemy import select
@@ -30,6 +33,33 @@ def chave_versao(v: str) -> tuple:
         return (0,)
 
 
+_BLOCO = re.compile(r"'(H4sI[A-Za-z0-9+/=]+)'")
+
+
+def tem_correcao_bancos(texto: str) -> bool:
+    """O modulo DNS do pacote precisa responder 0.0.0.0 para publicidade e DoH.
+
+    Responder com a pagina de bloqueio derruba a sessao dos apps de banco (o
+    antifraude ve um certificado estranho). Ver pacote/LEIAME.md.
+    """
+    for bloco in _BLOCO.findall(texto):
+        try:
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(bloco)), mode="r:gz") as tar:
+                for item in tar.getmembers():
+                    if not item.name.endswith("usr/local/pkg/allfiltro_dns.py"):
+                        continue
+                    fonte = tar.extractfile(item).read().decode("utf-8")
+                    lista = re.search(r"^SILENCIOSAS = \(([^)]*)\)", fonte, re.M)
+                    return bool(lista
+                                and "'publicite'" in lista.group(1)
+                                and "'dns-criptografado'" in lista.group(1)
+                                and "in SILENCIOSAS" in fonte
+                                and "A 0.0.0.0" in fonte)
+        except (tarfile.TarError, ValueError, OSError, EOFError):
+            continue
+    return False
+
+
 def validar(conteudo: bytes) -> str:
     """Confere que e um all-filtros.sh gerado pelo build.py; devolve a versao."""
     if len(conteudo) > TAMANHO_MAX:
@@ -43,6 +73,9 @@ def validar(conteudo: bytes) -> str:
     m = _VERSAO.search(texto[:20000])
     if not m or "ALL Filtros" not in texto[:5000]:
         raise PacoteInvalido('não encontrei VERSION="x.y.z" do ALL Filtros no começo do arquivo')
+    if not tem_correcao_bancos(texto):
+        raise PacoteInvalido("pacote sem a correção dos apps de banco: publicidade e DoH precisam "
+                             "responder 0.0.0.0 no allfiltro_dns.py")
     return m.group(1)
 
 

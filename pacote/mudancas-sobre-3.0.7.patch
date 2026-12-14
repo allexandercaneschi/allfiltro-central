@@ -1,0 +1,415 @@
+diff --git a/usr/local/pkg/allfiltro.inc b/usr/local/pkg/allfiltro.inc
+index 57dae7e..da5ac95 100644
+--- a/usr/local/pkg/allfiltro.inc
++++ b/usr/local/pkg/allfiltro.inc
+@@ -428,11 +428,65 @@ function allf_agenda_ativa($nome) {
+ 	return false; /* agenda apagada: trata como fora da agenda */
+ }
+ 
++/*
++ * Validade da regra (3.0.7): campos opcionais valida_de / valida_ate no formato
++ * "AAAA-MM-DD HH:MM" (hora do firewall). Retorna 'ok', 'aguardando' (ainda nao
++ * comecou) ou 'expirada' (ja passou).
++ */
++function allf_pol_ts($v) {
++	$v = trim((string)$v);
++	if ($v === '') {
++		return null;
++	}
++	$t = strtotime(str_replace('T', ' ', $v));
++	return $t === false ? null : $t;
++}
++
++function allf_pol_validade($pol, $agora = null) {
++	$agora = $agora ?? time();
++	$de = allf_pol_ts($pol['valida_de'] ?? '');
++	$ate = allf_pol_ts($pol['valida_ate'] ?? '');
++	if ($ate !== null && $agora >= $ate) {
++		return 'expirada';
++	}
++	if ($de !== null && $agora < $de) {
++		return 'aguardando';
++	}
++	return 'ok';
++}
++
++/* A regra vale agora? (ativa e dentro da validade) */
++function allf_pol_vale($pol) {
++	return ($pol['ativa'] ?? '') === 'yes' && allf_pol_validade($pol) === 'ok';
++}
++
++/*
++ * Desativa as regras cuja validade passou (roda no cron, a cada minuto). A regra
++ * ja deixa de valer sozinha pelo allf_pol_vale; aqui so marca como desativada
++ * para aparecer assim na tela. Retorna quantas desativou.
++ */
++function allf_expirar_politicas() {
++	$politicas = allf_politicas();
++	$n = 0;
++	foreach ($politicas as $i => $p) {
++		if (($p['ativa'] ?? '') === 'yes' && allf_pol_validade($p) === 'expirada') {
++			$politicas[$i]['ativa'] = '';
++			$politicas[$i]['expirada_em'] = date('Y-m-d H:i');
++			allf_log("política \"{$p['nome']}\" expirou em " . ($p['valida_ate'] ?? '') . ' e foi desativada');
++			$n++;
++		}
++	}
++	if ($n) {
++		allf_salvar_politicas($politicas, "{$n} política(s) expirada(s) desativada(s)");
++	}
++	return $n;
++}
++
+ /* Estado de cada politica ativa agora */
+ function allf_estado_politicas() {
+ 	$estado = array();
+ 	foreach (allf_politicas() as $pol) {
+-		if (($pol['ativa'] ?? '') !== 'yes') {
++		if (!allf_pol_vale($pol)) {
+ 			continue;
+ 		}
+ 		$dentro = allf_agenda_ativa($pol['agenda'] ?? '');
+@@ -1553,7 +1607,7 @@ function allf_bypass_desejado() {
+ 	$exc_set = array_flip($exc);
+ 	$python = $allf || allf_pfb_modo_python();
+ 	foreach (allf_politicas() as $pol) {
+-		if (($pol['ativa'] ?? '') !== 'yes' || !allf_pol_bypass($pol)) {
++		if (!allf_pol_vale($pol) || !allf_pol_bypass($pol)) {
+ 			continue;
+ 		}
+ 		$nome = (string)$pol['nome'];
+diff --git a/usr/local/sbin/allfiltro_cron.php b/usr/local/sbin/allfiltro_cron.php
+index 78f3172..5410fb9 100644
+--- a/usr/local/sbin/allfiltro_cron.php
++++ b/usr/local/sbin/allfiltro_cron.php
+@@ -26,6 +26,13 @@ if (!$trava || !flock($trava, LOCK_EX | LOCK_NB)) {
+ 
+ $forcar = in_array('--baixar', $argv ?? array(), true);
+ 
++/* Regras com validade vencida: desativa (elas ja deixam de valer sozinhas) */
++try {
++	allf_expirar_politicas();
++} catch (Throwable $e) {
++	allf_log('validade das regras: ' . $e->getMessage());
++}
++
+ try {
+ 	$s = allf_aplicar($forcar);
+ 	if (PHP_SAPI === 'cli' && posix_isatty(STDOUT)) {
+diff --git a/usr/local/www/allfiltro/allfiltro_politica_edit.php b/usr/local/www/allfiltro/allfiltro_politica_edit.php
+index 6a5c37f..dc747dc 100644
+--- a/usr/local/www/allfiltro/allfiltro_politica_edit.php
++++ b/usr/local/www/allfiltro/allfiltro_politica_edit.php
+@@ -25,12 +25,14 @@ foreach ($politicas as $i => $p) {
+ 
+ $pc = array('nome' => '', 'descr' => '', 'ativa' => 'yes', 'interfaces' => '', 'aliases' => '',
+     'macs' => '', 'redes' => '', 'agenda' => '', 'perfil_dentro' => '', 'perfil_fora' => '',
+-    'quic' => 'yes', 'derrubar' => 'yes', 'acao' => 'bloquear', 'ignorar_padrao' => '');
++    'quic' => 'yes', 'derrubar' => 'yes', 'acao' => 'bloquear', 'ignorar_padrao' => '',
++    'valida_de' => '', 'valida_ate' => '', 'expirada_em' => '');
+ if ($idx !== null) {
+ 	$pc = array_merge($pc, $politicas[$idx]);
+ 	$pc['acao'] = allf_pol_acao($politicas[$idx]);
+ 	if ($dup !== '') {
+ 		$pc['nome'] .= ' (cópia)';
++		$pc['expirada_em'] = '';
+ 		$id = '';
+ 		$idx = null;
+ 	}
+@@ -57,6 +59,24 @@ if (isset($_POST['salvar'])) {
+ 	$pc['derrubar'] = isset($_POST['derrubar']) ? 'yes' : 'nao';
+ 	$pc['ignorar_padrao'] = (isset($_POST['ignorar_padrao']) && $pc['acao'] !== 'bloquear') ? 'yes' : '';
+ 
++	/* Validade (datetime-local: AAAA-MM-DDTHH:MM) */
++	$pc['valida_de'] = trim(str_replace('T', ' ', $_POST['valida_de'] ?? ''));
++	$pc['valida_ate'] = trim(str_replace('T', ' ', $_POST['valida_ate'] ?? ''));
++	$pc['expirada_em'] = '';
++	foreach (array('valida_de' => 'Válida a partir de', 'valida_ate' => 'Válida até') as $k => $rot) {
++		if ($pc[$k] !== '' && allf_pol_ts($pc[$k]) === null) {
++			$erros[] = "Data inválida em \"{$rot}\".";
++			$pc[$k] = '';
++		}
++	}
++	if (allf_pol_ts($pc['valida_de']) !== null && allf_pol_ts($pc['valida_ate']) !== null
++	    && allf_pol_ts($pc['valida_ate']) <= allf_pol_ts($pc['valida_de'])) {
++		$erros[] = 'A validade termina antes de começar: "Válida até" precisa ser depois de "Válida a partir de".';
++	}
++	if ($pc['ativa'] === 'yes' && allf_pol_validade($pc) === 'expirada') {
++		$erros[] = 'A validade desta regra já passou (' . allf_h($pc['valida_ate']) . '). Escolha uma nova data em "Válida até", limpe o campo ou desmarque "Regra ativa".';
++	}
++
+ 	if ($pc['nome'] === '') {
+ 		$erros[] = 'Informe o nome da política.';
+ 	}
+@@ -168,7 +188,27 @@ allf_abas('politicas');
+ 		</div>
+ 		<div class="form-group">
+ 			<label class="col-sm-2 control-label">Ativa</label>
+-			<div class="col-sm-10 checkbox"><label><input type="checkbox" name="ativa" value="yes"<?=$pc['ativa'] === 'yes' ? ' checked' : ''?>> Política ativa</label></div>
++			<div class="col-sm-10 checkbox"><label><input type="checkbox" name="ativa" value="yes"<?=$pc['ativa'] === 'yes' ? ' checked' : ''?>> Regra ativa</label>
++				<span class="help-block">Desmarque para <b>desabilitar</b> a regra sem apagar (ela deixa de valer na hora e pode ser reativada depois).</span></div>
++		</div>
++<?php if (($pc['expirada_em'] ?? '') !== ''): ?>
++		<div class="form-group">
++			<div class="col-sm-offset-2 col-sm-10"><span class="label label-danger">Expirada</span>
++				Esta regra foi desativada automaticamente em <?=allf_h($pc['expirada_em'])?> (fim da validade). Para usá-la de novo, defina uma nova validade e marque "Regra ativa".</div>
++		</div>
++<?php endif; ?>
++		<div class="form-group">
++			<label class="col-sm-2 control-label">Válida a partir de</label>
++			<div class="col-sm-4">
++				<input type="datetime-local" class="form-control" name="valida_de" value="<?=allf_h(str_replace(' ', 'T', $pc['valida_de'] ?? ''))?>">
++			</div>
++			<label class="col-sm-2 control-label">Válida até</label>
++			<div class="col-sm-4">
++				<input type="datetime-local" class="form-control" name="valida_ate" value="<?=allf_h(str_replace(' ', 'T', $pc['valida_ate'] ?? ''))?>">
++			</div>
++			<div class="col-sm-offset-2 col-sm-10">
++				<span class="help-block">Opcional. Fora desse período a regra não vale; ao chegar em "Válida até" ela é <b>desativada sozinha</b> (em até 1 minuto). Hora do firewall (agora: <?=allf_h(date('d/m/Y H:i'))?>). Deixe em branco para não ter prazo.</span>
++			</div>
+ 		</div>
+ 	</div>
+ </div>
+diff --git a/usr/local/www/allfiltro/allfiltro_politicas.php b/usr/local/www/allfiltro/allfiltro_politicas.php
+index bf4b993..e735277 100644
+--- a/usr/local/www/allfiltro/allfiltro_politicas.php
++++ b/usr/local/www/allfiltro/allfiltro_politicas.php
+@@ -15,8 +15,34 @@ require_once('/usr/local/www/allfiltro/allfiltro_comum.inc');
+ 
+ $politicas = allf_politicas();
+ $msg = '';
++$aviso = '';
+ 
+-if ($_POST['acao'] ?? '') {
++/* Reordenar arrastando: recebe os ids na nova ordem, de cima para baixo */
++if (($_POST['acao'] ?? '') === 'ordenar') {
++	$ordem = array_values(array_filter(explode(',', (string)($_POST['ordem'] ?? '')), 'strlen'));
++	$por_id = array();
++	foreach ($politicas as $p) {
++		$por_id[(string)$p['id']] = $p;
++	}
++	$novas = array();
++	foreach ($ordem as $oid) {
++		if (isset($por_id[$oid])) {
++			$novas[] = $por_id[$oid];
++			unset($por_id[$oid]);
++		}
++	}
++	foreach ($por_id as $p) { /* qualquer uma que nao veio fica no fim */
++		$novas[] = $p;
++	}
++	$antes = implode(',', array_map(function ($p) { return (string)$p['id']; }, $politicas));
++	$depois = implode(',', array_map(function ($p) { return (string)$p['id']; }, $novas));
++	if ($antes !== $depois) {
++		allf_salvar_politicas($novas, 'ordem das políticas alterada (arrastando)');
++		allf_aplicar_em_segundo_plano();
++		$msg = allf_msg_salvo();
++		$politicas = allf_politicas();
++	}
++} elseif ($_POST['acao'] ?? '') {
+ 	$id = (string)($_POST['id'] ?? '');
+ 	$idx = null;
+ 	foreach ($politicas as $i => $p) {
+@@ -32,8 +58,14 @@ if ($_POST['acao'] ?? '') {
+ 			allf_salvar_politicas($politicas, "política \"{$nome}\" excluída");
+ 			break;
+ 		case 'alternar':
+-			$politicas[$idx]['ativa'] = (($politicas[$idx]['ativa'] ?? '') === 'yes') ? '' : 'yes';
+-			allf_salvar_politicas($politicas, "política \"{$politicas[$idx]['nome']}\" " . ($politicas[$idx]['ativa'] ? 'ativada' : 'desativada'));
++			$nova = (($politicas[$idx]['ativa'] ?? '') === 'yes') ? '' : 'yes';
++			if ($nova === 'yes' && allf_pol_validade($politicas[$idx]) === 'expirada') {
++				$aviso = 'A regra "' . allf_h($politicas[$idx]['nome']) . '" está com a validade vencida (' . allf_h($politicas[$idx]['valida_ate']) . '). Edite a regra e defina uma nova validade para reativar.';
++				break;
++			}
++			$politicas[$idx]['ativa'] = $nova;
++			$politicas[$idx]['expirada_em'] = '';
++			allf_salvar_politicas($politicas, "política \"{$politicas[$idx]['nome']}\" " . ($nova ? 'ativada' : 'desativada'));
+ 			break;
+ 		case 'subir':
+ 		case 'descer':
+@@ -46,8 +78,10 @@ if ($_POST['acao'] ?? '') {
+ 			}
+ 			break;
+ 		}
+-		allf_aplicar_em_segundo_plano();
+-		$msg = allf_msg_salvo();
++		if ($aviso === '') {
++			allf_aplicar_em_segundo_plano();
++			$msg = allf_msg_salvo();
++		}
+ 		$politicas = allf_politicas();
+ 	}
+ }
+@@ -64,6 +98,9 @@ allf_avisos_topo();
+ if ($msg) {
+ 	print_info_box($msg, 'success');
+ }
++if ($aviso) {
++	print_info_box($aviso, 'warning');
++}
+ allf_abas('politicas');
+ ?>
+ 
+@@ -73,35 +110,40 @@ allf_abas('politicas');
+ 		<table class="table table-striped table-hover table-condensed">
+ 			<thead>
+ 				<tr>
++					<th style="width:1%"></th>
+ 					<th>#</th>
+ 					<th>Ativa</th>
+ 					<th>Ação</th>
+ 					<th>Nome</th>
+ 					<th>Quem (origens)</th>
+ 					<th>Agenda</th>
++					<th>Validade</th>
+ 					<th>Lista (dentro da agenda)</th>
+ 					<th>Lista fora da agenda</th>
+ 					<th>Agora</th>
+ 					<th>Ações</th>
+ 				</tr>
+ 			</thead>
+-			<tbody>
++			<tbody id="allf_tbody">
+ <?php if (empty($politicas)): ?>
+-				<tr><td colspan="10" class="text-muted">Nenhuma política. Crie as listas e depois as políticas.</td></tr>
++				<tr><td colspan="12" class="text-muted">Nenhuma política. Crie as listas e depois as políticas.</td></tr>
+ <?php endif; ?>
+ <?php foreach ($politicas as $i => $p):
+ 	$id = (string)$p['id'];
+ 	$ativa = ($p['ativa'] ?? '') === 'yes';
+ 	$sp = $agora[$id] ?? null;
+ 	$acao = allf_pol_acao($p);
++	$val = allf_pol_validade($p);
++	$vale = $ativa && $val === 'ok';
+ ?>
+-				<tr<?=$ativa ? '' : ' class="disabled" style="opacity:.55"'?>>
+-					<td class="text-muted"><?=$i + 1?></td>
++				<tr data-id="<?=allf_h($id)?>" draggable="false"<?=$vale ? '' : ' class="disabled" style="opacity:.55"'?>>
++					<td class="allf-arrastar text-muted" title="Arraste para mudar a ordem" style="cursor:grab;white-space:nowrap"><i class="fa-solid fa-grip-vertical"></i></td>
++					<td class="text-muted allf-num"><?=$i + 1?></td>
+ 					<td>
+ 						<form method="post" style="display:inline">
+ 							<input type="hidden" name="id" value="<?=allf_h($id)?>">
+-							<button type="submit" name="acao" value="alternar" class="btn btn-xs btn-link" title="<?=$ativa ? 'Desativar' : 'Ativar'?>">
+-								<i class="fa-solid <?=$ativa ? 'fa-check text-success' : 'fa-ban text-muted'?>"></i>
++							<button type="submit" name="acao" value="alternar" class="btn btn-xs <?=$ativa ? 'btn-success' : 'btn-default'?>" title="<?=$ativa ? 'Clique para desabilitar a regra' : 'Clique para habilitar a regra'?>">
++								<i class="fa-solid <?=$ativa ? 'fa-toggle-on' : 'fa-toggle-off'?>"></i> <?=$ativa ? 'Ativa' : 'Desativada'?>
+ 							</button>
+ 						</form>
+ 					</td>
+@@ -110,10 +152,33 @@ allf_abas('politicas');
+ 					<td><b><?=allf_h($p['nome'])?></b><br><small class="text-muted"><?=allf_h($p['descr'] ?? '')?></small></td>
+ 					<td><?=allf_resumo_origens($p)?></td>
+ 					<td><?=($p['agenda'] ?? '') !== '' ? allf_h($p['agenda']) : '<span class="text-muted">sem agenda (vale sempre)</span>'?></td>
++					<td style="white-space:nowrap"><?php
++	$tde = allf_pol_ts($p['valida_de'] ?? '');
++	$tate = allf_pol_ts($p['valida_ate'] ?? '');
++	if ($tde === null && $tate === null) {
++		echo '<span class="text-muted">sem prazo</span>';
++	} else {
++		if ($tde !== null) {
++			echo 'de ' . allf_h(date('d/m/Y H:i', $tde)) . '<br>';
++		}
++		if ($tate !== null) {
++			echo 'até ' . allf_h(date('d/m/Y H:i', $tate));
++		}
++		if ($val === 'expirada') {
++			echo '<br><span class="label label-danger">expirada</span>';
++		} elseif ($val === 'aguardando') {
++			echo '<br><span class="label label-info">ainda não começou</span>';
++		}
++	}
++?></td>
+ 					<td><?=$acao === 'liberar_tudo' ? '<span class="text-muted">tudo</span>' : allf_nome_perfil($p['perfil_dentro'] ?? '')?></td>
+ 					<td><?=($p['agenda'] ?? '') !== '' && $acao !== 'liberar_tudo' ? allf_nome_perfil($p['perfil_fora'] ?? '') : '<span class="text-muted">—</span>'?></td>
+ 					<td>
+-<?php if (!$ativa): ?>
++<?php if ($val === 'expirada'): ?>
++						<span class="text-danger">expirada</span>
++<?php elseif ($val === 'aguardando' && $ativa): ?>
++						<span class="text-muted">aguardando início</span>
++<?php elseif (!$ativa): ?>
+ 						<span class="text-muted">desativada</span>
+ <?php elseif ($sp): ?>
+ <?php if (($p['agenda'] ?? '') !== ''): ?>
+@@ -145,6 +210,70 @@ allf_abas('politicas');
+ 	</div>
+ </div>
+ 
++<form method="post" id="allf_form_ordem" style="display:none">
++	<input type="hidden" name="acao" value="ordenar">
++	<input type="hidden" name="ordem" id="allf_ordem" value="">
++</form>
++<style>
++#allf_tbody tr.allf-arrastando{opacity:.35}
++#allf_tbody tr.allf-sobre-cima td{border-top:3px solid #3A7BFF}
++#allf_tbody tr.allf-sobre-baixo td{border-bottom:3px solid #3A7BFF}
++.allf-arrastar:active{cursor:grabbing}
++</style>
++<script>
++(function () {
++	var corpo = document.getElementById('allf_tbody');
++	if (!corpo) { return; }
++	var arrastada = null;
++	function linhas() { return Array.prototype.slice.call(corpo.querySelectorAll('tr[data-id]')); }
++	function limpar() {
++		linhas().forEach(function (l) { l.classList.remove('allf-sobre-cima', 'allf-sobre-baixo'); });
++	}
++	function renumerar() {
++		linhas().forEach(function (l, i) { var n = l.querySelector('.allf-num'); if (n) { n.textContent = i + 1; } });
++	}
++	linhas().forEach(function (l) {
++		var alca = l.querySelector('.allf-arrastar');
++		/* so arrasta pela alca (os botoes e links da linha continuam normais) */
++		alca.addEventListener('mousedown', function () { l.setAttribute('draggable', 'true'); });
++		alca.addEventListener('touchstart', function () { l.setAttribute('draggable', 'true'); }, {passive: true});
++		l.addEventListener('dragstart', function (e) {
++			arrastada = l;
++			l.classList.add('allf-arrastando');
++			e.dataTransfer.effectAllowed = 'move';
++			try { e.dataTransfer.setData('text/plain', l.getAttribute('data-id')); } catch (x) {}
++		});
++		l.addEventListener('dragend', function () {
++			l.setAttribute('draggable', 'false');
++			l.classList.remove('allf-arrastando');
++			limpar();
++			arrastada = null;
++		});
++		l.addEventListener('dragover', function (e) {
++			if (!arrastada || arrastada === l) { return; }
++			e.preventDefault();
++			e.dataTransfer.dropEffect = 'move';
++			var r = l.getBoundingClientRect();
++			var acima = (e.clientY - r.top) < r.height / 2;
++			limpar();
++			l.classList.add(acima ? 'allf-sobre-cima' : 'allf-sobre-baixo');
++		});
++		l.addEventListener('dragleave', function () { l.classList.remove('allf-sobre-cima', 'allf-sobre-baixo'); });
++		l.addEventListener('drop', function (e) {
++			if (!arrastada || arrastada === l) { return; }
++			e.preventDefault();
++			var r = l.getBoundingClientRect();
++			var acima = (e.clientY - r.top) < r.height / 2;
++			corpo.insertBefore(arrastada, acima ? l : l.nextSibling);
++			limpar();
++			renumerar();
++			document.getElementById('allf_ordem').value = linhas().map(function (x) { return x.getAttribute('data-id'); }).join(',');
++			document.getElementById('allf_form_ordem').submit();
++		});
++	});
++})();
++</script>
++
+ <nav class="action-buttons">
+ 	<a href="allfiltro_politica_edit.php" class="btn btn-success btn-sm"><i class="fa-solid fa-plus icon-embed-btn"></i> Nova política</a>
+ </nav>
+@@ -152,7 +281,8 @@ allf_abas('politicas');
+ <div class="infoblock">
+ <?php print_info_box(
+ 	'<b>Como funciona:</b> cada regra junta <i>quem</i> (VLANs, aliases, aparelhos por reserva DHCP ou redes/IPs), a <i>ação</i> (bloquear ou liberar uma lista, ou liberar tudo) e <i>quando</i> (agenda).<br>' .
+-	'<b>Ordem:</b> as regras valem <b>de cima para baixo</b>, como no firewall. Para cada site vale a primeira regra que fala dele. ' .
++	'<b>Ordem:</b> as regras valem <b>de cima para baixo</b>, como no firewall. Para cada site vale a primeira regra que fala dele. <b>Arraste</b> pela alça (<i class="fa-solid fa-grip-vertical"></i>) para mudar a posição, ou use as setas. ' .
++	'<b>Desabilitar:</b> o botão verde "Ativa" liga/desliga a regra sem apagar. <b>Validade:</b> em "Editar" você define de/até quando a regra vale; vencida, ela se desativa sozinha. ' .
+ 	'Ex.: 1) <i>Liberar</i> "Redes sociais" para o alias DIRETORIA_MARKETING; 2) <i>Bloquear</i> "Redes sociais" para a LAN. A diretoria e o marketing acessam; o resto da LAN não.<br>' .
+ 	'"Liberar tudo" deixa só o bloqueio padrão (adulto, apostas, malware, phishing, DNS criptografado), que vale para todos e nenhuma regra libera.',
+ 	'info', false); ?>

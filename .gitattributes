@@ -1,0 +1,2 @@
+# o instalador vai byte a byte para o pfSense: nunca converter fim de linha
+pacote/** -text
